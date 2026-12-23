@@ -156,3 +156,15 @@ test('plugin: widgets and sources, demos that render without credentials', () =>
     assert.ok(w.visible!({ options, data: undefined, sources: demo.sources ?? {}, now, working: true, workday: DEFAULT_WORKDAY } as never), w.id);
   }
 });
+
+test('any shape: names whole and everything painted in a square, a long bar and a tall column', () => {
+  const src = { 'timesheet/timelogs': tl, 'timesheet/activity': demoActivity(NOW), 'calendar/events': demoMeetings(NOW) };
+  for (const size of [{ w: 450, h: 420 }, { w: 1880, h: 400 }, { w: 1040, h: 1850 }, { w: 430, h: 1870 }]) {
+    for (const locale of ['en', 'es', 'de', 'zh-Hant', 'zh-Hans']) {
+      for (const [w, names] of [[focus, ['Sprint planning', 'web-app', 'api']], [hours, ['sam', 'ale', 'jor']]] as const) {
+        const t = texts(w, {}, src, { now: NOW, size, locale });
+        for (const n of names) assert.ok(t.includes(n), `${w.id} ${size.w}x${size.h} ${locale}: ${n} in ${t.join(' | ')}`);
+      }
+    }
+  }
+});
