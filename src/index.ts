@@ -185,10 +185,10 @@ export const hours = defineWidget({
     if (!people.length) return drawEmpty(g, ctx, tr({ en: 'Nobody to show', es: 'Nadie que mostrar', de: 'Niemand anzuzeigen', 'zh-Hant': '沒有可顯示的人', 'zh-Hans': '没有可显示的人' }));
     const pace = expectedHours(now, workday);
     const cols = columnsOf(options.columns);
-    const headH = Math.min(64, box.h * 0.22);
+    const headH = Math.min(box.h * 0.22, Math.max(64, Math.min(box.h * 0.12, box.w * 0.1)));
     const plan = listLayout({ ...box, y: box.y + headH, h: box.h - headH }, people.length, options, { sizes: { 'one-line': { min: 22, max: Math.max(22, Math.min(64, box.w / 9)) } }, minRows: 2 });
     const { rowH } = plan;
-    const num = { size: Math.round(rowH * 0.8), family: fonts.sans };
+    let num = { size: Math.round(rowH * 0.8), family: fonts.sans };
     const lab = { size: Math.max(9, Math.round(headH * 0.36)), family: fonts.sans };
     // Green when you are on pace, red when not; neutral while nothing is due.
     const vsPace = (got: number, due: number | undefined, base: string) => (due === undefined || due <= 0 ? base : got >= due ? colors.ok : colors.alert);
@@ -204,12 +204,15 @@ export const hours = defineWidget({
     };
     const rows = people.slice(0, plan.shown).map((p) => ({ p, name: p.me ? tr({ en: 'you', es: 'tú', de: 'du', 'zh-Hant': '你', 'zh-Hans': '你' }) : shortName(p.user, options.aliases), cells: cols.map((c) => cell(p, c)) }));
     const labels = cols.map((c) => tr(COLUMN_HEADS[c]));
+    // Rows too tall for their width: smaller figures, not names cut to nothing.
+    const wide = Math.min(num.size * 3, Math.max(0, ...rows.map((r) => kit.measureTracked(g, r.name, num))) + num.size * 0.2) + labels.reduce((sum, _, i) => sum + rowH * 0.3 + Math.max(...rows.map((r) => kit.measureTracked(g, r.cells[i]![0], num))), 0);
+    if (wide > box.w) num = { ...num, size: Math.max(Math.min(num.size, 14), Math.floor((num.size * box.w) / wide)) };
     const colW = labels.map((l, i) => Math.max(kit.measureTracked(g, l, lab), ...rows.map((r) => kit.measureTracked(g, r.cells[i]![0], num))));
     // Names start a little in (the tail of a j would leave the box): their column counts it.
     const inset = Math.ceil(num.size * 0.08);
     const longest = Math.max(0, ...rows.map((r) => kit.measureTracked(g, r.name, num))) + inset;
     const free = box.w - colW.reduce((a, b) => a + b, 0);
-    const nameW = Math.min(longest, free - rowH * 0.3 * colW.length);
+    const nameW = Math.min(longest, free - num.size * 0.375 * colW.length);
     const air = Math.max(0, (free - nameW) / Math.max(1, colW.length));
     const rights: number[] = [];
     let r = box.x + nameW;
@@ -219,7 +222,7 @@ export const hours = defineWidget({
     labels.forEach((l, i) => kit.drawTracked(g, l, rights[i]!, box.y + headH * 0.85, { ...lab, color: colors.inkFaint, align: 'right' }));
     rows.forEach(({ p, name, cells }, k) => {
       const row = plan.rows[k]!;
-      const base = row.y + rowH * 0.82;
+      const base = row.y + rowH * 0.42 + num.size * 0.5;
       kit.drawTracked(g, kit.truncate(g, name, nameW - inset, num), box.x + inset, base, { ...num, color: p.me ? colors.accent : colors.ink });
       cells.forEach(([text, color], i) => kit.drawTracked(g, text, rights[i]!, base, { ...num, color, align: 'right' }));
     });
@@ -294,37 +297,63 @@ export const focus = defineWidget({
     if (!v) return;
     const { colors, fonts } = theme;
     const f = fonts.sans;
-    const k = Math.max(0.45, Math.min(1.6, box.w / 600, box.h / 420));
-    const debt = Math.max(0, v.expected - v.logged) * HOUR;
-    const color = debt >= options.debtAlertMs && options.debtAlertMs > 0 ? colors.alert : debt >= options.debtWarnMs && options.debtWarnMs > 0 ? colors.warn : colors.ok;
-    const h = (n: number) => `${hoursText(n, locale)} h`;
-    // Top: logged, big, in the colour of what is owed; on the right, what is due.
-    const lw = kit.drawTracked(g, h(v.logged), box.x, box.y + 58 * k, { size: 64 * k, family: f, color });
-    if (box.w - lw > 330 * k) kit.drawTracked(g, tr(TEXT.loggedToday), box.x + lw + 16 * k, box.y + 56 * k, { size: 26 * k, family: f, color: colors.inkDim });
-    kit.drawTracked(g, `${tr(TEXT.due)} ${h(v.expected)}`, box.x + box.w, box.y + 28 * k, { size: 28 * k, family: f, color: colors.inkDim, align: 'right' });
-    if (debt >= 0.1 * HOUR) kit.drawTracked(g, `${tr(TEXT.left)} ${h(debt / HOUR)}`, box.x + box.w, box.y + 60 * k, { size: 30 * k, family: f, color, align: 'right' });
     const rows: [string, string, string][] = [
       ...v.meetings.map((m): [string, string, string] => [m.private ? tr(TEXT.privateMeeting) : m.title, fmt.duration(m.endsAt - m.startsAt, { round: 'nearest', compact: true }), colors.warn]),
       ...v.projects.map((p): [string, string, string] => [p.project, `${fmt.duration(p.pending * MIN)} ${tr(TEXT.unlogged)}`, colors.info]),
     ];
-    let y = box.y + 92 * k;
+    // Everything in units of a 600×420 tile; with few rows, both the figures and the rows grow into the room left.
+    const k = Math.max(0.45, Math.min(2.6, box.w / 600, box.h / 420));
+    const spare = box.h / ((122 + 46 * Math.max(1, rows.length)) * k * 1.15);
+    const debt = Math.max(0, v.expected - v.logged) * HOUR;
+    const color = debt >= options.debtAlertMs && options.debtAlertMs > 0 ? colors.alert : debt >= options.debtWarnMs && options.debtWarnMs > 0 ? colors.warn : colors.ok;
+    const h = (n: number) => `${hoursText(n, locale)} h`;
+    const due = `${tr(TEXT.due)} ${h(v.expected)}`;
+    const left = debt >= 0.1 * HOUR ? `${tr(TEXT.left)} ${h(debt / HOUR)}` : '';
+    // The list: under the figures, or beside them in a long strip.
+    let list = box;
+    let hk = k * Math.max(1, Math.min(1.25, spare));
+    let lk = k * Math.max(1, Math.min(1.5, spare));
+    if (box.w >= 700 && box.w >= box.h * 2.5) {
+      hk = Math.min(box.h / 230, box.w / 1100);
+      const lines: [string, number, string][] = [[h(v.logged), 64, color], [tr(TEXT.loggedToday), 26, colors.inkDim], [due, 28, colors.inkDim], ...(left ? [[left, 30, color] as [string, number, string]] : [])];
+      let y = box.y + (box.h - lines.reduce((sum, [, size]) => sum + size * 1.4 * hk, 0)) / 2;
+      for (const [text, size, ink] of lines) {
+        y += size * 1.4 * hk;
+        const font = { size: size * hk, family: f, color: ink };
+        kit.drawTracked(g, kit.truncate(g, text, box.w * 0.3, font), box.x, y - size * 0.4 * hk, font);
+      }
+      list = { ...box, x: box.x + box.w * 0.34, w: box.w * 0.66 };
+      hk = lk = Math.max(0.45, Math.min(list.w / 600, box.h / ((30 + 46 * Math.max(1, rows.length)) * 1.15), hk * 1.2));
+    } else {
+      // Top: logged, big, in the colour of what is owed; on the right, what is due.
+      const lw = kit.drawTracked(g, h(v.logged), box.x, box.y + 58 * hk, { size: 64 * hk, family: f, color });
+      if (box.w - lw > 330 * hk) kit.drawTracked(g, tr(TEXT.loggedToday), box.x + lw + 16 * hk, box.y + 56 * hk, { size: 26 * hk, family: f, color: colors.inkDim });
+      kit.drawTracked(g, due, box.x + box.w, box.y + 28 * hk, { size: 28 * hk, family: f, color: colors.inkDim, align: 'right' });
+      if (left) kit.drawTracked(g, left, box.x + box.w, box.y + 60 * hk, { size: 30 * hk, family: f, color, align: 'right' });
+      list = { ...box, y: box.y + 92 * hk, h: box.h - 92 * hk };
+    }
     if (!rows.length) {
-      kit.drawTracked(g, kit.truncate(g, tr(TEXT.nothing), box.w, { size: 34 * k, family: f }), box.x, y + 40 * k, { size: 34 * k, family: f, color: colors.ok });
+      kit.drawTracked(g, kit.truncate(g, tr(TEXT.nothing), list.w, { size: 34 * hk, family: f }), list.x, list.y + 40 * hk, { size: 34 * hk, family: f, color: colors.ok });
       return;
     }
-    kit.drawTracked(g, tr(TEXT.notLogged), box.x, y + 24 * k, { size: 22 * k, family: f, color: colors.inkDim });
-    y += 30 * k;
-    const plan = listLayout({ ...box, y, h: box.y + box.h - y }, rows.length, options, { sizes: { 'one-line': { min: Math.max(18, 30 * k), max: 46 * k } } });
-    const u = plan.rowH / 46;
+    kit.drawTracked(g, tr(TEXT.notLogged), list.x, list.y + 24 * hk, { size: 22 * hk, family: f, color: colors.inkDim });
+    const y = list.y + 30 * hk;
+    // No taller than what the text needs and some air, however tall the tile.
+    const listH = Math.min(list.y + list.h - y, Math.max(rows.length, options.rows) * 46 * lk * 1.3);
+    const plan = listLayout({ ...list, y, h: listH }, rows.length, options, { sizes: { 'one-line': { min: Math.max(18, 30 * k), max: 46 * lk } } });
+    const widest = Math.max(...rows.slice(0, plan.shown).map(([name, what]) => 60 + kit.measureTracked(g, name, { size: 34, family: f }) + kit.measureTracked(g, what, { size: 28, family: f })));
+    // Bigger than the plain size only while every name fits whole.
+    const fits = Math.min(plan.rowH / 46, lk);
+    const u = Math.min(fits, Math.max(k, list.w / widest));
     plan.rows.forEach((row, i) => {
       const [name, what, col] = rows[i]!;
-      const ry = row.y + 36 * u;
+      const ry = row.y + (row.h - 46 * u) / 2 + 36 * u;
       g.fillStyle = col;
       g.beginPath();
-      g.arc(box.x + 8 * u, ry - 11 * u, 7 * u, 0, Math.PI * 2);
+      g.arc(row.x + 8 * u, ry - 11 * u, 7 * u, 0, Math.PI * 2);
       g.fill();
-      const ww = kit.drawTracked(g, what, box.x + box.w, ry, { size: 28 * u, family: f, color: colors.inkDim, align: 'right' });
-      kit.drawTracked(g, kit.truncate(g, name, box.w - ww - 44 * u, { size: 34 * u, family: f }), box.x + 26 * u, ry, { size: 34 * u, family: f, color: colors.ink });
+      const ww = kit.drawTracked(g, what, row.x + row.w, ry, { size: 28 * u, family: f, color: colors.inkDim, align: 'right' });
+      kit.drawTracked(g, kit.truncate(g, name, row.w - ww - 44 * u, { size: 34 * u, family: f }), row.x + 26 * u, ry, { size: 34 * u, family: f, color: colors.ink });
     });
     drawMore(g, ctx, plan, { indent: 26 * u });
   },
@@ -334,7 +363,7 @@ export const focus = defineWidget({
 export default definePlugin({
   id: 'timesheet',
   name: { en: 'Timesheet', es: 'Imputación de horas', de: 'Zeiterfassung', 'zh-Hant': '工時', 'zh-Hans': '工时' },
-  version: '0.2.4',
+  version: '0.2.5',
   languages: ['en', 'es', 'de', 'zh-Hant', 'zh-Hans'],
   sdk: '^0.2.0',
   permissions: { network: ['gitlab.com', 'user'], exec: ['glab'], files: ['~/.aimonitor/actividad'] },
